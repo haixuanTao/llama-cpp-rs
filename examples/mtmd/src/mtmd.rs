@@ -48,10 +48,10 @@ pub struct MtmdCliParams {
     )]
     pub n_predict: i32,
     /// Number of threads
-    #[arg(short = 't', long = "threads", value_name = "N", default_value = "4")]
+    #[arg(short = 't', long = "threads", value_name = "N", default_value = "12")]
     pub n_threads: i32,
     /// Maximum number of tokens in context
-    #[arg(long = "n-tokens", value_name = "N", default_value = "4096")]
+    #[arg(long = "n-tokens", value_name = "N", default_value = "8192")]
     pub n_tokens: NonZeroU32,
     /// Chat template to use, default template if not provided
     #[arg(long = "chat-template", value_name = "TEMPLATE")]
@@ -168,7 +168,7 @@ impl MtmdCliContext {
         // Clear bitmaps after tokenization
         self.bitmaps.clear();
 
-        self.n_past = chunks.eval_chunks(&self.mtmd_ctx, context, 0, 0, 1, true)?;
+        self.n_past = chunks.eval_chunks(&self.mtmd_ctx, context, 0, 0, 10, true)?;
         Ok(())
     }
 
@@ -188,6 +188,7 @@ impl MtmdCliContext {
             // Sample next token
             let token = sampler.sample(context, 0);
             generated_tokens.push(token);
+
             sampler.accept(token);
 
             // Check for end of generation
@@ -222,20 +223,21 @@ fn run_single_turn(
     params: &MtmdCliParams,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Add media marker if not present
+    let instant = std::time::Instant::now();
     let mut prompt = params.prompt.clone();
     let default_marker = llama_cpp_2::mtmd::mtmd_default_marker().to_string();
     let media_marker = params.media_marker.as_ref().unwrap_or(&default_marker);
-    if !prompt.contains(media_marker) {
-        prompt.push_str(media_marker);
-    }
-
+    println!("Start inference");
     // Load media files
+
     for image_path in &params.images {
         println!("Loading image: {image_path}");
         ctx.load_media(image_path)?;
+        prompt.push_str(media_marker);
     }
     for audio_path in &params.audio {
         ctx.load_media(audio_path)?;
+        prompt.push_str(media_marker);
     }
 
     // Create user message
@@ -246,9 +248,12 @@ fn run_single_turn(
     // Evaluate the message (prefill)
     ctx.eval_message(model, context, msg, true)?;
 
+    let elapsed = instant.elapsed();
+    println!("First token in {:.2?}", elapsed);
     // Generate response (decode)
     ctx.generate_response(model, context, sampler, params.n_predict)?;
-
+    let elapsed = instant.elapsed();
+    println!("\nResponse generated in {:.2?}", elapsed);
     Ok(())
 }
 
@@ -286,7 +291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create context
     let context_params = LlamaContextParams::default()
         .with_n_threads(params.n_threads)
-        .with_n_batch(1)
+        .with_n_batch(64)
         .with_n_ctx(Some(params.n_tokens));
     let mut context = model.new_context(&backend, context_params)?;
 
@@ -298,7 +303,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Create the MTMD context
     let mut ctx = MtmdCliContext::new(&params, &model)?;
-
     run_single_turn(&mut ctx, &model, &mut context, &mut sampler, &params)?;
 
     println!("\n");
